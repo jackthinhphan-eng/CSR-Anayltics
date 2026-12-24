@@ -62,7 +62,7 @@ def load_requests(path):
                 created=dates[COL_CREATED],
                 closed=dates[COL_CLOSED],
                 agency=row.get(COL_AGENCY, "").strip(),
-                complaint_type=row.get(COL_COMPLAINT, "").strip(),
+                complaint_type=(row.get("Problem (formerly Complaint Type)") or row.get(COL_COMPLAINT) or "").strip(),
                 status=row.get(COL_STATUS, "").strip(),
                 borough=row.get(COL_BOROUGH, "").strip(),
             ))

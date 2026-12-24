@@ -143,6 +143,20 @@ def generate_plots(
         color="mediumpurple",
     )
 
+    # Median thời gian đóng theo borough
+    median_items = [
+        (borough, median)
+        for borough, _, median in manager.median_closure_by_borough()
+        if borough.lower() != "unspecified"
+    ]
+    _plot_vertical_bar(
+        median_items,
+        title=f"Median Closure Time by Borough ({date_label})",
+        ylabel="Median Hours",
+        output_path=os.path.join(plots_dir, "plot_closure_by_borough.png"),
+        color="goldenrod",
+    )
+
     # 5. Daily Trend
     if manager.daily_counts:
         days_sorted = sorted(manager.daily_counts.keys())
@@ -152,7 +166,9 @@ def generate_plots(
         plt.title(f"Daily Service Requests ({date_label})")
         plt.xlabel("Date")
         plt.ylabel("Number of Requests")
-        plt.xticks(rotation=25 if len(days_sorted) > 7 else 0)
+        step = max(1, len(days_sorted) // 10)  # tối đa khoảng 10-20 nhãn ngày
+        plt.xticks(range(0, len(days_sorted), step), days_sorted[::step],
+                   rotation=45, ha="right")
         plt.grid(True, linestyle="--", alpha=0.4)
         plt.tight_layout()
         plt.savefig(os.path.join(plots_dir, "plot_daily_trend.png"), dpi=200)

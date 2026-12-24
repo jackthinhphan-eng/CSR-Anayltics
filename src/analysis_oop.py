@@ -5,6 +5,9 @@ from datetime import datetime
 import os
 import numpy as np
 
+from loader import load_requests
+from models import ServiceRequest
+
 
 def resolve_default_output_dir(script_dir: str) -> str:
     env_out = os.environ.get("NYC311_OUTPUT_DIR", "").strip()
@@ -17,59 +20,6 @@ def resolve_default_output_dir(script_dir: str) -> str:
         return os.path.join(my_onedrive_desktop, "outputs")
 
     return os.path.join(script_dir, "outputs")
-
-
-class ServiceRequest:
-    """Class representing a single NYC 311 service request record."""
-
-    DATE_FORMATS = (
-        "%m/%d/%Y %I:%M:%S %p",
-        "%Y-%m-%d %H:%M:%S",
-        "%m/%d/%Y %H:%M:%S",
-    )
-
-    def __init__(self, row: dict):
-        self.unique_key = (
-            row.get("Unique Key") or row.get("Request ID") or ""
-        ).strip()
-        self.created_date_str = (row.get("Created Date") or "").strip()
-        self.closed_date_str = (row.get("Closed Date") or "").strip()
-        self.agency = (row.get("Agency") or "Unknown").strip() or "Unknown"
-        raw_complaint = (
-            row.get("Problem (formerly Complaint Type)")
-            or row.get("Complaint Type")
-            or "Unknown"
-        )
-        self.complaint_type = raw_complaint.strip() or "Unknown"
-        self.status = (row.get("Status") or "").strip()
-        self.borough = (row.get("Borough") or "Unspecified").strip() or "Unspecified"
-
-        self.created_date = self._parse_date(self.created_date_str)
-        self.closed_date = self._parse_date(self.closed_date_str)
-
-    def _parse_date(self, date_str: str):
-        if not date_str:
-            return None
-        for fmt in self.DATE_FORMATS:
-            try:
-                return datetime.strptime(date_str, fmt)
-            except ValueError:
-                continue
-        return "MALFORMED"
-
-    @property
-    def is_valid_created(self) -> bool:
-        return isinstance(self.created_date, datetime)
-
-    @property
-    def is_valid_closed(self) -> bool:
-        return isinstance(self.closed_date, datetime)
-
-    @property
-    def closure_hours(self):
-        if self.is_valid_created and self.is_valid_closed:
-            return (self.closed_date - self.created_date).total_seconds() / 3600.0
-        return None
 
 
 class ServiceReportManager:
@@ -94,6 +44,7 @@ class ServiceReportManager:
         self.borough_counts = Counter()
         self.daily_counts = Counter()
         self.valid_closure_hours: list[float] = []
+        self.borough_closure_hours: dict[str, list[float]] = {}
         self.is_filtered_run = False
         self.active_filters: dict[str, str] = {}
 
@@ -162,6 +113,7 @@ class ServiceReportManager:
         self.borough_counts.clear()
         self.daily_counts.clear()
         self.valid_closure_hours.clear()
+        self.borough_closure_hours.clear()
 
         c_filter = complaint_filter.strip().lower()
         a_filter = agency_filter.strip().lower()
@@ -181,55 +133,60 @@ class ServiceReportManager:
 
         seen_keys = set()
 
-        with open(self.csv_filepath, mode="r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            for idx, row in enumerate(reader, start=2):
-                if limit is not None and len(self.records) >= limit:
-                    break
+        # Đọc CSV và parse ngày bằng loader.py
+        requests, issues = load_requests(self.csv_filepath)
+        included_lines = set()
 
-                req = ServiceRequest(row)
-                if c_filter and c_filter not in req.complaint_type.lower():
-                    continue
-                if a_filter and a_filter not in req.agency.lower():
-                    continue
-                if start_dt and req.is_valid_created and req.created_date < start_dt:
-                    continue
-                if end_dt and req.is_valid_created and req.created_date > end_dt:
-                    continue
+        # Dòng 1 là tiêu đề nên dữ liệu bắt đầu từ dòng 2
+        for idx, req in enumerate(requests, start=2):
+            if limit is not None and len(self.records) >= limit:
+                break
 
-                self.records.append(req)
-                self.complaint_counts[req.complaint_type] += 1
-                self.agency_counts[req.agency] += 1
-                self.borough_counts[req.borough] += 1
-                if req.is_valid_created:
-                    self.daily_counts[req.created_date.strftime("%Y-%m-%d")] += 1
+            req.agency = req.agency or "Unknown"
+            req.complaint_type = req.complaint_type or "Unknown"
+            req.borough = req.borough or "Unspecified"
 
-                bucket = self._normalize_status_bucket(req.status)
-                self.status_counts[bucket] += 1
-                raw_label = req.status if req.status else "(Missing)"
-                self.status_raw_counts[f"{bucket}: {raw_label}"] += 1
+            if c_filter and c_filter not in req.complaint_type.lower():
+                continue
+            if a_filter and a_filter not in req.agency.lower():
+                continue
+            if start_dt and req.created is not None and req.created < start_dt:
+                continue
+            if end_dt and req.created is not None and req.created > end_dt:
+                continue
 
-                if req.unique_key:
-                    if req.unique_key in seen_keys:
-                        self.duplicate_ids.append((idx, req.unique_key))
-                    else:
-                        seen_keys.add(req.unique_key)
+            self.records.append(req)
+            included_lines.add(idx)
+            self.complaint_counts[req.complaint_type] += 1
+            self.agency_counts[req.agency] += 1
+            self.borough_counts[req.borough] += 1
+            if req.created is not None:
+                self.daily_counts[req.created.strftime("%Y-%m-%d")] += 1
 
-                if req.created_date == "MALFORMED":
-                    self.malformed_timestamps.append(
-                        (idx, req.unique_key, "Created Date", req.created_date_str)
-                    )
-                if req.closed_date == "MALFORMED":
-                    self.malformed_timestamps.append(
-                        (idx, req.unique_key, "Closed Date", req.closed_date_str)
-                    )
+            bucket = self._normalize_status_bucket(req.status)
+            self.status_counts[bucket] += 1
+            raw_label = req.status if req.status else "(Missing)"
+            self.status_raw_counts[f"{bucket}: {raw_label}"] += 1
 
-                hours = req.closure_hours
-                if hours is not None:
-                    if hours >= 0:
-                        self.valid_closure_hours.append(hours)
-                    else:
-                        self.negative_closures.append((idx, req.unique_key, hours))
+            if req.unique_key:
+                if req.unique_key in seen_keys:
+                    self.duplicate_ids.append((idx, req.unique_key))
+                else:
+                    seen_keys.add(req.unique_key)
+
+            hours = req.closure_hours  # None nếu thiếu ngày hoặc bị âm
+            if hours is not None:
+                self.valid_closure_hours.append(hours)
+                self.borough_closure_hours.setdefault(req.borough, []).append(hours)
+            elif req.created is not None and req.closed is not None:
+                negative = (req.closed - req.created).total_seconds() / 3600
+                self.negative_closures.append((idx, req.unique_key, negative))
+
+        # Chỉ giữ lỗi ngày của những dòng đã qua bộ lọc
+        self.malformed_timestamps.extend(
+            item for item in issues["malformed_timestamps"]
+            if item[0] in included_lines
+        )
 
         print(f"Successfully loaded {len(self.records)} records from {self.csv_filepath}.")
 
@@ -246,6 +203,14 @@ class ServiceReportManager:
             "min": float(np.min(arr)),
             "max": float(np.max(arr)),
         }
+
+    def median_closure_by_borough(self):
+        """List (borough, số cặp ngày hợp lệ, median giờ), chậm nhất đứng trước."""
+        result = [
+            (borough, len(hours), float(np.median(hours)))
+            for borough, hours in self.borough_closure_hours.items()
+        ]
+        return sorted(result, key=lambda item: item[2], reverse=True)
 
     def generate_quality_report(self):
         total = len(self.records)
@@ -291,8 +256,12 @@ class ServiceReportManager:
         else:
             print("  - No valid closure pairs available.")
 
+        print("\n=== MEDIAN CLOSURE TIME BY BOROUGH (HOURS) ===")
+        for borough, count, median in self.median_closure_by_borough():
+            print(f"  - {borough}: {median:.2f} (n={count})")
+
     def export_csvs(self, output_dir: str):
-        oop_dir = os.path.join(output_dir, "oop")
+        oop_dir = os.path.join(output_dir, "csv")
         os.makedirs(oop_dir, exist_ok=True)
 
         summary_path = os.path.join(oop_dir, "summary_metrics.csv")
@@ -326,6 +295,13 @@ class ServiceReportManager:
                 writer.writerow(
                     ["negative_closure_hours", row_num, req_id, f"{diff_h:.2f} hours"]
                 )
+
+        borough_path = os.path.join(oop_dir, "closure_by_borough.csv")
+        with open(borough_path, mode="w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["borough", "valid_pairs", "median_hours"])
+            for borough, count, median in self.median_closure_by_borough():
+                writer.writerow([borough, count, f"{median:.2f}"])
 
         report_path = os.path.join(oop_dir, "summary_report.md")
         total = len(self.records)
@@ -368,6 +344,10 @@ class ServiceReportManager:
                 )
             else:
                 f.write("- No valid closure pairs available.\n")
+
+            f.write("\n## Median Closure Time by Borough (Hours)\n")
+            for borough, count, median in self.median_closure_by_borough():
+                f.write(f"- {borough}: {median:.2f} (n={count})\n")
 
             f.write("\n## Sample Records (First 10 for Manual Verification)\n")
             f.write("| Unique Key | Agency | Complaint Type | Borough | Status | Closure (h) |\n")
