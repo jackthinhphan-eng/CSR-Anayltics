@@ -1,13 +1,11 @@
-# Đọc CSV, parse ngày (bước 4)
-"""loader.py - Đọc file CSV 311, parse ngày giờ, ghi lại lỗi."""
+# Read CSV, parse dates (step 4)
+"""loader.py - Read file CSV 311, parse date and time, record errors."""
 import csv
 import sys
 from datetime import datetime
 
 from models import ServiceRequest
 
-# Định dạng ngày của portal NYC Open Data, ví dụ "09/01/2025 12:05:00 AM".
-# Khi có file thật, hãy mở ra kiểm tra lại; nếu khác thì chỉ cần sửa dòng này.
 DATE_FORMAT = "%m/%d/%Y %I:%M:%S %p"
 
 COL_KEY = "Unique Key"
@@ -20,9 +18,9 @@ COL_BOROUGH = "Borough"
 
 
 def parse_date(text):
-    """Chuyển chuỗi thành datetime.
-    - Chuỗi rỗng -> None (bình thường, ví dụ yêu cầu chưa đóng).
-    - Chuỗi sai định dạng -> raise ValueError để nơi gọi ghi nhận lỗi.
+    """Convert string to datetime.
+    - Empty string -> None (normal, e.g., request not closed).
+    - Wrong format -> raise ValueError for caller to record error.
     """
     text = text.strip()
     if text == "":
@@ -31,18 +29,16 @@ def parse_date(text):
 
 
 def load_requests(path):
-    """Đọc CSV, trả về (requests, issues).
-    requests: list các ServiceRequest
-    issues:   dict chứa các vấn đề phát hiện được khi đọc,
-              dùng cho quality report ở bước 5.
+    """Read CSV, return (requests, issues).
+    requests: list of ServiceRequest
+    issues:   dict containing issues detected during reading,
+              used for quality report in step 5.
     """
     requests = []
-    issues = {"malformed_timestamps": []}  # mỗi phần tử: (dòng, ID, tên cột, giá trị)
+    issues = {"malformed_timestamps": []}
 
-    # utf-8-sig: tự bỏ ký tự BOM đầu file nếu file được lưu từ Excel
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
-        # Dòng 1 là tiêu đề nên dữ liệu bắt đầu từ dòng 2
         for line_no, row in enumerate(reader, start=2):
             key = row.get(COL_KEY, "").strip()
 
@@ -71,17 +67,16 @@ def load_requests(path):
 
 
 if __name__ == "__main__":
-    # Chạy thử:  python src/loader.py  [đường dẫn CSV]
     path = sys.argv[1] if len(sys.argv) > 1 else "data/sample.csv"
     requests, issues = load_requests(path)
 
-    print(f"Đọc được {len(requests)} bản ghi")
+    print(f"Read {len(requests)} records")
     bad = issues["malformed_timestamps"]
-    print(f"Timestamp lỗi: {len(bad)}")
+    print(f"Malformed timestamps: {len(bad)}")
     for line_no, key, col, raw in bad:
-        print(f"  dòng {line_no} | ID {key} | {col} | {raw!r}")
+        print(f"  line {line_no} | ID {key} | {col} | {raw!r}")
 
     for r in requests[:3]:
         hours = r.closure_hours
-        shown = f"{hours:.2f} giờ" if hours is not None else "không tính được"
+        shown = f"{hours:.2f} hours" if hours is not None else "not calculable"
         print(f"{r} -> {shown}")

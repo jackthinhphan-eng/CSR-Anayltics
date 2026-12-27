@@ -1,26 +1,26 @@
 # Class ServiceRequest (bước 4)
-"""models.py - Class đại diện cho một bản ghi yêu cầu dịch vụ 311."""
+"""models.py - Modern Class for 311 Service Requests."""
 
 
 class ServiceRequest:
-    """Một dòng trong file CSV, sau khi đã được làm sạch."""
+    """A row in the CSV file, after being cleaned."""
 
     def __init__(self, unique_key, created, closed,
                  agency, complaint_type, status, borough):
-        self.unique_key = unique_key          # chuỗi, ví dụ "60000001"
-        self.created = created                # datetime hoặc None
-        self.closed = closed                  # datetime hoặc None
-        self.agency = agency                  # ví dụ "NYPD"
-        self.complaint_type = complaint_type  # ví dụ "Noise - Residential"
-        self.status = status                  # "Closed", "Open"... hoặc "" nếu thiếu
-        self.borough = borough                # ví dụ "BROOKLYN"
+        self.unique_key = unique_key          # string, example "60000001"
+        self.created = created                # datetime or None
+        self.closed = closed                  # datetime or None
+        self.agency = agency                  # example "NYPD"
+        self.complaint_type = complaint_type  # example "Noise - Residential"
+        self.status = status                  # "Closed", "Open"... or "" if missing
+        self.borough = borough                # example "BROOKLYN"
 
     @property
     def closure_hours(self):
-        """Số giờ từ lúc tạo đến lúc đóng.
+        """Hours from creation to closure.
 
-        Trả về None nếu không tính được: thiếu một trong hai mốc thời gian,
-        hoặc ngày đóng sớm hơn ngày tạo (dữ liệu chưa đúng).
+        Returns None if cannot calculate: missing one of the time markers,
+        or closure date is earlier than creation date (incorrect data).
         """
         if self.created is None or self.closed is None:
             return None
