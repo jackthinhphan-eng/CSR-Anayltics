@@ -1,26 +1,43 @@
-# Class ServiceRequest (bước 4)
-"""models.py - Modern Class for 311 Service Requests."""
+"""models.py - Model class for NYC 311 Service Requests."""
+from datetime import datetime
 
 
 class ServiceRequest:
     """A row in the CSV file, after being cleaned."""
 
-    def __init__(self, unique_key, created, closed,
-                 agency, complaint_type, status, borough):
-        self.unique_key = unique_key          # string, example "60000001"
-        self.created = created                # datetime or None
-        self.closed = closed                  # datetime or None
-        self.agency = agency                  # example "NYPD"
-        self.complaint_type = complaint_type  # example "Noise - Residential"
-        self.status = status                  # "Closed", "Open"... or "" if missing
-        self.borough = borough                # example "BROOKLYN"
+    __slots__ = (
+        "unique_key",
+        "created",
+        "closed",
+        "agency",
+        "complaint_type",
+        "status",
+        "borough",
+    )
+
+    def __init__(
+        self,
+        unique_key: str,
+        created: datetime | None,
+        closed: datetime | None,
+        agency: str,
+        complaint_type: str,
+        status: str,
+        borough: str,
+    ):
+        self.unique_key = unique_key
+        self.created = created
+        self.closed = closed
+        self.agency = agency
+        self.complaint_type = complaint_type
+        self.status = status
+        self.borough = borough
 
     @property
-    def closure_hours(self):
+    def closure_hours(self) -> float | None:
         """Hours from creation to closure.
 
-        Returns None if cannot calculate: missing one of the time markers,
-        or closure date is earlier than creation date (incorrect data).
+        Returns None if missing a timestamp or closure is earlier than creation.
         """
         if self.created is None or self.closed is None:
             return None
@@ -29,6 +46,8 @@ class ServiceRequest:
             return None
         return seconds / 3600
 
-    def __repr__(self):
-        return (f"ServiceRequest({self.unique_key}, {self.agency}, "
-                f"{self.complaint_type}, {self.status})")
+    def __repr__(self) -> str:
+        return (
+            f"ServiceRequest({self.unique_key!r}, {self.agency!r}, "
+            f"{self.complaint_type!r}, {self.status!r})"
+        )

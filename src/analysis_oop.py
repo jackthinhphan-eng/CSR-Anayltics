@@ -5,7 +5,7 @@ from datetime import datetime
 import os
 import numpy as np
 
-from loader import load_requests
+import loader
 from models import ServiceRequest
 
 
@@ -68,26 +68,44 @@ class ServiceReportManager:
         s = status.strip().lower()
         if not s:
             return "Missing"
-        if s == "closed" or s.startswith("closed"):
+        if s.startswith("closed"):
             return "Closed"
-        if s == "open" or s.startswith("open"):
+        if s.startswith("open"):
             return "Open"
         return "Other"
 
     @staticmethod
     def _parse_cli_date(date_str: str, is_end: bool = False):
-        if not date_str:
+        s = (date_str or "").strip()
+        if not s:
             return None
-        s = date_str.strip()
         for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d", "%m/%d/%Y"):
             try:
                 dt = datetime.strptime(s, fmt)
-                if fmt == "%Y-%m-%d" and is_end:
+                if fmt in ("%Y-%m-%d", "%m/%d/%Y") and is_end:
                     dt = dt.replace(hour=23, minute=59, second=59)
                 return dt
             except ValueError:
                 continue
         raise ValueError(f"Unsupported date format: {date_str}")
+
+    @staticmethod
+    def _md_escape(value: str) -> str:
+        return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+    def _iter_source_rows(self):
+        """Dùng iter_requests nếu có, fallback về load_requests để tương thích loader cũ."""
+        if hasattr(loader, "iter_requests"):
+            yield from loader.iter_requests(self.csv_filepath)
+            return
+
+        requests, issues = loader.load_requests(self.csv_filepath)
+        bad_by_line: dict[int, list[tuple[int, str, str, str]]] = {}
+        for item in issues.get("malformed_timestamps", []):
+            bad_by_line.setdefault(item[0], []).append(item)
+
+        for idx, req in enumerate(requests, start=2):
+            yield idx, req, bad_by_line.get(idx, [])
 
     def load_data(
         self,
@@ -100,6 +118,19 @@ class ServiceReportManager:
         if not os.path.exists(self.csv_filepath):
             raise FileNotFoundError(
                 f"File not found: {self.csv_filepath}. Pass --input <path-to-csv>."
+            )
+
+        if limit is not None and limit < 0:
+            raise ValueError(f"--limit must be >= 0, got {limit}")
+
+        c_filter = complaint_filter.strip().lower()
+        a_filter = agency_filter.strip().lower()
+        start_dt = self._parse_cli_date(start_date, is_end=False)
+        end_dt = self._parse_cli_date(end_date, is_end=True)
+
+        if start_dt and end_dt and start_dt > end_dt:
+            raise ValueError(
+                f"start-date ({start_date}) cannot be after end-date ({end_date})."
             )
 
         self.records.clear()
@@ -115,11 +146,6 @@ class ServiceReportManager:
         self.valid_closure_hours.clear()
         self.borough_closure_hours.clear()
 
-        c_filter = complaint_filter.strip().lower()
-        a_filter = agency_filter.strip().lower()
-        start_dt = self._parse_cli_date(start_date, is_end=False)
-        end_dt = self._parse_cli_date(end_date, is_end=True)
-
         self.is_filtered_run = bool(
             c_filter or a_filter or start_dt or end_dt or limit is not None
         )
@@ -133,12 +159,7 @@ class ServiceReportManager:
 
         seen_keys = set()
 
-        # Đọc CSV và parse ngày bằng loader.py
-        requests, issues = load_requests(self.csv_filepath)
-        included_lines = set()
-
-        # Dòng 1 là tiêu đề nên dữ liệu bắt đầu từ dòng 2
-        for idx, req in enumerate(requests, start=2):
+        for idx, req, row_bad_dates in self._iter_source_rows():
             if limit is not None and len(self.records) >= limit:
                 break
 
@@ -150,13 +171,17 @@ class ServiceReportManager:
                 continue
             if a_filter and a_filter not in req.agency.lower():
                 continue
-            if start_dt and req.created is not None and req.created < start_dt:
+            if (start_dt or end_dt) and req.created is None:
                 continue
-            if end_dt and req.created is not None and req.created > end_dt:
+            if start_dt and req.created < start_dt:
+                continue
+            if end_dt and req.created > end_dt:
                 continue
 
             self.records.append(req)
-            included_lines.add(idx)
+            if row_bad_dates:
+                self.malformed_timestamps.extend(row_bad_dates)
+
             self.complaint_counts[req.complaint_type] += 1
             self.agency_counts[req.agency] += 1
             self.borough_counts[req.borough] += 1
@@ -181,12 +206,6 @@ class ServiceReportManager:
             elif req.created is not None and req.closed is not None:
                 negative = (req.closed - req.created).total_seconds() / 3600
                 self.negative_closures.append((idx, req.unique_key, negative))
-
-        # Chỉ giữ lỗi ngày của những dòng đã qua bộ lọc
-        self.malformed_timestamps.extend(
-            item for item in issues["malformed_timestamps"]
-            if item[0] in included_lines
-        )
 
         print(f"Successfully loaded {len(self.records)} records from {self.csv_filepath}.")
 
@@ -353,21 +372,20 @@ class ServiceReportManager:
             f.write("| Unique Key | Agency | Complaint Type | Borough | Status | Closure (h) |\n")
             f.write("|---|---|---|---|---|---|\n")
             for r in self.records[:10]:
-                ch = (
-                    f"{r.closure_hours:.2f}"
-                    if (r.closure_hours is not None and r.closure_hours >= 0)
-                    else "N/A"
-                )
+                ch = f"{r.closure_hours:.2f}" if r.closure_hours is not None else "N/A"
                 f.write(
-                    f"| {r.unique_key} | {r.agency} | {r.complaint_type} | "
-                    f"{r.borough} | {r.status or 'Missing'} | {ch} |\n"
+                    f"| {self._md_escape(r.unique_key)} "
+                    f"| {self._md_escape(r.agency)} "
+                    f"| {self._md_escape(r.complaint_type)} "
+                    f"| {self._md_escape(r.borough)} "
+                    f"| {self._md_escape(r.status or 'Missing')} | {ch} |\n"
                 )
 
         print(f"\nExported CSVs and report to: {oop_dir}")
 
 
-def parse_cli_args(argv=None):
-    parser = argparse.ArgumentParser(description="NYC 311 OOP Analytics CLI")
+def build_cli_parser(description: str = "NYC 311 OOP Analytics CLI") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--input",
         default=None,
@@ -381,12 +399,16 @@ def parse_cli_args(argv=None):
             r"(default: OneDrive\Máy tính\outputs on 'nguye', else <script_dir>\outputs)"
         ),
     )
-    parser.add_argument("--limit", type=int, default=None, help="Optional row limit")
+    parser.add_argument("--limit", type=int, default=None, help="Optional row limit (>= 0)")
     parser.add_argument("--complaint-type", default="", help="Filter by complaint substring")
     parser.add_argument("--agency", default="", help="Filter by agency substring")
     parser.add_argument("--start-date", default="", help="Start date (YYYY-MM-DD or MM/DD/YYYY)")
     parser.add_argument("--end-date", default="", help="End date (YYYY-MM-DD or MM/DD/YYYY)")
-    return parser.parse_args(argv)
+    return parser
+
+
+def parse_cli_args(argv=None):
+    return build_cli_parser().parse_args(argv)
 
 
 if __name__ == "__main__":
